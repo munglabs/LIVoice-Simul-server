@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "livoice-realtime-gateway"
+version = "0.1.0"
+description = "aiohttp gateway that exposes Gemini Live and OpenAI Realtime WebSocket APIs in front of a LIVoice speech-to-speech backend"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "aiohttp>=3.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+livoice-gateway = "livoice_gateway.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+filterwarnings = [
+    "error::DeprecationWarning:livoice_gateway.*",
+]

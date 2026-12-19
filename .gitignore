@@ -1,0 +1,19 @@
+# secrets — never commit a real .env
+.env
+.env.local
+*.env
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# tooling
+.pytest_cache/
+.coverage
+htmlcov/
