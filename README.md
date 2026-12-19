@@ -2,26 +2,80 @@ Based on Tencent's [LIVoice-Simul source](https://github.com/Tencent/LIVoice-Sim
 
 # LIVoice realtime gateway
 
-A Python async WebSocket gateway exposing a **small subset** of the Google Gemini Live and OpenAI Realtime wire formats to an already-running LIVoice server. It is not a drop-in implementation of either service or their SDKs. It provides one translation stream per connection, one backend session globally, and closes after completion. The backend selects the actual model and direction; the configured model is an accepted client-facing identifier, not a model loader. Default direction is `zh2en`.
+Run Tencent's original LIVoice server and this gateway on a Linux GPU machine. The gateway implements a small subset of Gemini Live and OpenAI Realtime, with one translation stream and one backend session at a time. It is not a drop-in implementation of either service or their SDKs.
 
-The upstream [LIVoice-Simul-4B model card](https://huggingface.co/tencent/LIVoice-Simul-4B#license) states that LIVoice-Simul is not intended for use within the European Union. Users must check the upstream and base model licenses and terms before use.
+## Prerequisites
 
-## Setup
+Use Linux, an NVIDIA GPU supporting BF16 with sufficient memory, and a driver compatible with PyTorch CUDA 12.8. The model card describes about 14 GB of weights; allow substantial extra disk for dependencies, caches and temporary files. Check `nvidia-smi` and `df -h`. Install Git, Python 3.11 with venv and pip support, curl, FFmpeg and ffplay using your distribution's instructions. The scripts do not use sudo, install system packages, modify system services, or enable autostart.
 
-Python 3.10+ and an independently running Tencent-compatible backend are required.
+Review the [model card and license](https://huggingface.co/tencent/LIVoice-Simul-4B#license), upstream source and base-model terms. The model card states that LIVoice-Simul is not intended for use within the European Union. Obtain appropriate consent for voice-conditioned output; translations can be wrong. Request access to the gated model on its Hugging Face page and wait for approval. An interactive login is still required; Hugging Face stores credentials in its normal user authentication store and may use its normal cache. Do not put tokens in commands or this repository. See [Hugging Face authentication](https://huggingface.co/docs/huggingface_hub/guides/cli#hf-auth-login).
 
-```sh
-python -m venv .venv
-. .venv/bin/activate
-pip install -e .
-export API_KEY='replace-with-your-own-long-random-secret'
-# Optional: export LIVOICE_MODEL='your-model-name'
-livoice-gateway
+## Quick start
+
+Run the following commands from the root of **this checkout**. All scripts locate the root themselves, so the same paths work when invoked from elsewhere. They create `.local-deploy/` here, ignored by Git: a checkout pinned to `3744e42bc8dee275a18905ac76632b5a3c290d4e`, separate server and gateway virtual environments, and the model. Source is pinned, but dependencies and downloaded model contents are not fully pinned. Network access and disk space are required.
+
+```bash
+./scripts/setup-server.sh
+./scripts/download-model.sh
+./scripts/setup-gateway.sh
 ```
 
-Configuration is read from the process environment, not automatically from a `.env` file. See `.env.example` for every setting. Startup fails when `API_KEY` is empty. The default listener is `127.0.0.1:8080` and the backend is `ws://127.0.0.1:18765/ws/live`. `LIVOICE_MAX_MSG_SIZE` bounds each WebSocket message on both sides; audio is forwarded as it arrives without collecting a whole stream. Connect and setup/ready timeouts are configurable and positive. After readiness, `LIVOICE_IDLE_TIMEOUT` (default 120 seconds) limits combined inactivity: a message from either side resets the timer. `LIVOICE_MAX_SESSION_DURATION` (default 3600 seconds) bounds the entire session from admission, including setup and connection, even if it remains active. Both limits must be finite and positive. A timed-out session is closed and releases the single backend slot. Backend contention returns HTTP 503 before upgrade.
+The server setup installs Python 3.11 environments with torch and torchaudio 2.9.1 CUDA 12.8, upstream `requirements.txt`, `deploy/requirements-live.txt` and the Hugging Face CLI. The download script prompts for `hf auth login` (Git credential integration is unnecessary) and then downloads `tencent/LIVoice-Simul-4B`. Never paste a token into a command line. The scripts refuse existing destinations, including symlinks. If a step fails, inspect the partial checkout, environment or model and its corresponding `*-complete` marker, if present, and move them aside yourself before retrying; no script removes it. The server refuses to start a download that did not complete. Setup and dependency tools can use normal external caches; inspect their documentation on shared systems.
 
-Both endpoints require `Authorization: Bearer <API_KEY>` or `x-goog-api-key: <API_KEY>`. Query-string credentials are not accepted. No TLS is built in: keep the listener local or put it behind an authenticated TLS-terminating reverse proxy, restrict network access to the backend, and prevent proxies from logging authentication headers or audio. The gateway disables aiohttp access logs. Do not expose the upstream directly to untrusted clients.
+Start the original server in a terminal and leave it running:
+
+```bash
+./scripts/run-server.sh
+```
+
+In another terminal, wait until the following returns JSON with `"ready": true` (loading may take time):
+
+```bash
+curl --fail --silent --show-error http://127.0.0.1:18765/healthz
+```
+
+In that terminal, set a long random gateway key without echo, then start the gateway. Use a key you can enter again in the client terminal; this is separate from your Hugging Face token.
+
+```bash
+read -r -s -p 'Gateway API key: ' API_KEY; printf '\n'
+export API_KEY
+export LIVOICE_MODEL='local-translation'
+export LIVOICE_DIRECTION='zh2en'
+./scripts/run-gateway.sh
+```
+
+The configured model is an **alias accepted from clients**, not a model loader or selector. The original server loads the downloaded weights; the direction sent to it defaults to Chinese-to-English (`zh2en`). Choose a direction supported by the upstream model when needed. The gateway reads process environment variables only; it does **not** read `.env` automatically. [`.env.example`](.env.example) lists the available variables. Defaults bind the gateway to `127.0.0.1:8080` and use `ws://127.0.0.1:18765/ws/live` for the backend.
+
+## Try audio
+
+In a third terminal at this checkout, enter the same gateway key and alias. Put a Chinese speech recording named `chinese.wav` in the current directory. These commands refuse to overwrite converted input; the example client **overwrites its output**, so choose fresh output names. Partial output can remain on failure.
+
+```bash
+read -r -s -p 'Gateway API key: ' API_KEY; printf '\n'
+export API_KEY
+export LIVOICE_MODEL='local-translation'
+ffmpeg -n -i chinese.wav -ac 1 -ar 16000 -f s16le chinese-16k.pcm
+.local-deploy/gateway-venv/bin/python examples/client.py gemini chinese-16k.pcm english-gemini.pcm
+ffplay -f s16le -ar 24000 -ac 1 english-gemini.pcm
+```
+
+After that session finishes, test the OpenAI subset (the backend has only one slot):
+
+```bash
+ffmpeg -n -i chinese.wav -ac 1 -ar 24000 -f s16le chinese-24k.pcm
+.local-deploy/gateway-venv/bin/python examples/client.py openai chinese-24k.pcm english-openai.pcm
+ffplay -f s16le -ar 24000 -ac 1 english-openai.pcm
+```
+
+The client streams approximately in real time, prints translated text and writes 24 kHz mono signed little-endian PCM16. For a remote TLS proxy pass `--url https://host:port` and use a trusted certificate. The input and output must be different files.
+
+## Stop, restart and troubleshoot
+
+Press Ctrl-C in each server terminal; run `unset API_KEY` in shells where it was exported. Restart by running `./scripts/run-server.sh`, waiting for readiness, then exporting the gateway settings and running `./scripts/run-gateway.sh`. Nothing starts automatically. Remove deployment files only after identifying what you want to discard; Hugging Face caches and credentials may be shared with other projects.
+
+If installation fails, check Python 3.11, venv, disk space, driver compatibility and the error output. If download fails, check model approval and token permissions, and inspect the partial model before moving it aside. If readiness never becomes true, inspect the server terminal and GPU memory. For client failures, check both processes, readiness, matching key and alias, source language and sample rate, and whether another session occupies the backend. A ready response alone does not verify translation quality.
+
+Both endpoints require `Authorization: Bearer <API_KEY>` or `x-goog-api-key: <API_KEY>`; query-string credentials are rejected. Neither server provides TLS. Keep both listeners local or put the gateway behind an authenticated TLS-terminating reverse proxy with network controls; prevent proxy logs from recording credentials or audio. Do not expose the unprotected upstream to untrusted clients. Environment variables can be visible to privileged local users.
 
 ## Supported wire messages
 
@@ -37,21 +91,10 @@ Connect to `/v1/realtime?model=<URL-encoded configured model>`. The server sends
 
 Instructions, tools, VAD, input transcription, text/image/video input, arbitrary language/voice settings, multiple turns, cancellation, and all other options are unsupported and rejected. No translation quality, feature, SDK, or service compatibility is implied. Resampling uses linear interpolation with state preserved between chunks; it is not an anti-aliasing audio filter.
 
-## Client examples
+## Tests and verification
 
-The included `aiohttp` example streams files in real time and writes raw 24 kHz mono PCM16 output. Input must already be raw mono PCM16 little-endian: 16 kHz for Gemini, 24 kHz for OpenAI. Both gateway and client must have the same `API_KEY` and `LIVOICE_MODEL` environment values. The example rejects input and output referring to the same file, including through symlinks or hard links.
+`bash tests/test_scripts.sh` exercises setup and launch control flow with fake executables and temporary directories, without network or GPU access. `for f in scripts/*.sh tests/test_scripts.sh; do bash -n "$f"; done` checks shell syntax. `PYTHONPATH=src python -m unittest discover -s tests -v` runs unit and local mock-backend tests; integration tests require loopback socket permission. Socket-free only: `PYTHONPATH=src:tests python -m unittest test_gateway.UnitTests test_gateway.SocketFreeProtocolTests -v`.
 
-```sh
-python examples/client.py gemini input-16k.pcm output.pcm
-python examples/client.py openai input-24k.pcm output.pcm
-```
+These checks do not install dependencies, download weights, authenticate, run the actual upstream server, use a GPU, or establish end-to-end translation. The pinned upstream installation instructions and server flags were checked against upstream, but an actual installation has not been verified here.
 
-For a remote TLS proxy pass `--url https://host:port`; use a trusted certificate. These examples contact only the configured gateway, which must have a compatible backend.
-
-## Tests
-
-`PYTHONPATH=src python -m unittest discover -s tests -v` runs unit and local mock-backend integration tests; it never contacts the live GPU service. Integration tests require permission to bind local loopback sockets.
-
-For socket-free tests only, run `PYTHONPATH=src:tests python -m unittest test_gateway.UnitTests test_gateway.SocketFreeProtocolTests -v`.
-
-Wire-format references: [Gemini Live API](https://ai.google.dev/api/live), [Gemini Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate), and [OpenAI Realtime API](https://platform.openai.com/docs/api-reference/realtime). These providers may change their APIs; only the subset documented above is implemented.
+Wire-format references: [Gemini Live API](https://ai.google.dev/api/live), [Gemini Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate), and [OpenAI Realtime API](https://platform.openai.com/docs/api-reference/realtime). Providers may change their APIs; only the subset above is implemented.
