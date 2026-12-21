@@ -2,7 +2,7 @@ Based on Tencent's [LIVoice-Simul source](https://github.com/Tencent/LIVoice-Sim
 
 # LIVoice realtime gateway
 
-Run Tencent's original LIVoice server and this gateway on a Linux GPU machine. The gateway implements a small subset of Gemini Live and OpenAI Realtime, with one translation stream and one backend session at a time. It is not a drop-in implementation of either service or their SDKs.
+Run Tencent's original LIVoice server and this gateway on a Linux GPU machine. The gateway implements a small subset of Gemini Live and OpenAI Realtime, with one translation stream and one backend session at a time. It is not a drop-in implementation of either service or their SDKs. It also serves a dependency-free browser UI at `/` with API-key login and translation-direction selection.
 
 ## Prerequisites
 
@@ -46,6 +46,14 @@ export LIVOICE_DIRECTION='zh2en'
 
 The configured model is an **alias accepted from clients**, not a model loader or selector. The original server loads the downloaded weights; the direction sent to it defaults to Chinese-to-English (`zh2en`). Choose a direction supported by the upstream model when needed. The gateway reads process environment variables only; it does **not** read `.env` automatically. [`.env.example`](.env.example) lists the available variables. Defaults bind the gateway to `127.0.0.1:8080` and use `ws://127.0.0.1:18765/ws/live` for the backend.
 
+## Browser UI
+
+Open `/` in a browser, enter the gateway API key, choose a translation direction, and start a session. The UI supports Chinese, English, Japanese, and Korean in the ten direction pairs documented by the upstream model. `POST /browser/session` validates the key and direction and sets a short-lived, one-time `HttpOnly`, `SameSite=Strict` cookie. The browser then connects to `/ws/browser` with that cookie; the API key is not stored or placed in the WebSocket URL. Browser requests must have a same-origin `Origin` header.
+
+The browser relay uses the upstream binary LIVoice audio protocol. Gemini and OpenAI clients continue to use their JSON WebSocket subsets below. Browser, Gemini, and OpenAI sessions share the same single backend-session lock. The static UI is public, but audio capture requires a successful browser login.
+
+Neither the gateway nor the upstream server provides TLS. Use HTTPS (or localhost for capture) for real browser sessions; plain HTTP on a non-local network exposes the API key and audio. The UI explicitly warns about this limitation.
+
 ## Try audio
 
 In a third terminal at this checkout, enter the same gateway key and alias. Put a Chinese speech recording named `chinese.wav` in the current directory. These commands refuse to overwrite converted input; the example client **overwrites its output**, so choose fresh output names. Partial output can remain on failure.
@@ -75,11 +83,11 @@ Press Ctrl-C in each server terminal; run `unset API_KEY` in shells where it was
 
 If installation fails, check Python 3.11, venv, disk space, driver compatibility and the error output. If download fails, check model approval and token permissions, and inspect the partial model before moving it aside. If readiness never becomes true, inspect the server terminal and GPU memory. For client failures, check both processes, readiness, matching key and alias, source language and sample rate, and whether another session occupies the backend. A ready response alone does not verify translation quality.
 
-Both endpoints require `Authorization: Bearer <API_KEY>` or `x-goog-api-key: <API_KEY>`; query-string credentials are rejected. Neither server provides TLS. Keep both listeners local or put the gateway behind an authenticated TLS-terminating reverse proxy with network controls; prevent proxy logs from recording credentials or audio. Do not expose the unprotected upstream to untrusted clients. Environment variables can be visible to privileged local users.
+The Gemini and OpenAI endpoints require `Authorization: Bearer <API_KEY>` or `x-goog-api-key: <API_KEY>`; query-string credentials are rejected. Browser audio requires the separate one-time cookie flow described above. Neither server provides TLS. Keep both listeners local or put the gateway behind an authenticated TLS-terminating reverse proxy with network controls; prevent proxy logs from recording credentials or audio. Do not expose the unprotected upstream to untrusted clients. Environment variables can be visible to privileged local users.
 
 ## Supported wire messages
 
-All client messages are JSON text WebSocket frames. Unsupported fields and event types produce an error and close the connection. The backend receives one configuration frame, audio frames, then one EOS. Closing a client early cancels the session and closes the backend connection. Backend errors and timeouts return a generic error without exposing backend details. Backend `limit` events or `done.final.limit_reached` return a terminal error stating that translation is incomplete, without a successful completion event; clients must discard or explicitly handle any partial output. The gateway requires the backend ready event to report 16000 Hz input and 24000 Hz output. Outgoing backend PCM is split on sample boundaries into frames no larger than 65536 bytes including the tag (at most 65534 bytes of PCM).
+Gemini and OpenAI client messages are JSON text WebSocket frames. The browser relay uses the upstream binary frame protocol instead. Unsupported fields and event types produce an error and close the connection. The backend receives one configuration frame, audio frames, then one EOS. Closing a client early cancels the session and closes the backend connection. Backend errors and timeouts return a generic error without exposing backend details. Backend `limit` events or `done.final.limit_reached` return a terminal error stating that translation is incomplete, without a successful completion event; clients must discard or explicitly handle any partial output. The gateway requires the backend ready event to report 16000 Hz input and 24000 Hz output. Outgoing backend PCM is split on sample boundaries into frames no larger than 65536 bytes including the tag (at most 65534 bytes of PCM).
 
 ### Gemini subset
 
