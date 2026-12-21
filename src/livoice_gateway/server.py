@@ -12,16 +12,21 @@ import aiohttp
 from aiohttp import web
 
 from .auth import authenticate
+from .browser import (
+    BROWSER_LOGIN_PATH,
+    BROWSER_PATH,
+    STATIC_FILES,
+    browser_login,
+    browser_websocket,
+    health,
+    static,
+)
 from .config import GatewayConfig
+from .directions import TARGET_BY_DIRECTION
 from .resampler import Pcm16Resampler
 from .upstream import LivoiceUpstream, UpstreamError
 
 GEMINI_PATH = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent'
-TARGET_BY_DIRECTION = {
-    'zh2en': 'en', 'en2zh': 'zh', 'zh2ja': 'ja', 'ja2zh': 'zh',
-    'zh2ko': 'ko', 'ko2zh': 'zh', 'en2ja': 'ja', 'ja2en': 'en',
-    'en2ko': 'ko', 'ko2en': 'en',
-}
 
 
 class ProtocolError(ValueError):
@@ -264,11 +269,20 @@ def create_app(config: GatewayConfig) -> web.Application:
     app = web.Application()
     app['config'] = config
     app['lock'] = asyncio.Lock()
+    app['browser_tickets'] = {}
+    app['browser_ticket_lock'] = asyncio.Lock()
+
     async def client_context(app: web.Application):
         async with aiohttp.ClientSession() as session:
             app['http'] = session
             yield
+
     app.cleanup_ctx.append(client_context)
     app.router.add_get(GEMINI_PATH, handler)
     app.router.add_get('/v1/realtime', handler)
+    app.router.add_get(BROWSER_PATH, browser_websocket)
+    app.router.add_post(BROWSER_LOGIN_PATH, browser_login)
+    app.router.add_get('/healthz', health)
+    for path in STATIC_FILES:
+        app.router.add_get(path, static)
     return app
